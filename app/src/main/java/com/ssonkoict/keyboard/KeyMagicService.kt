@@ -68,6 +68,7 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
         EmojiFont.reload(this, prefs)
         clip = ClipboardStore(this, core) {
             root?.let { if (it.panel == KeyboardRoot.PANEL_CLIPBOARD) it.refreshClipboard() }
+            refreshStrip()
         }
         clip.start()
         prefs.sp.registerOnSharedPreferenceChangeListener(prefListener)
@@ -93,6 +94,7 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
         OtpStore.removeListener(otpListener)
         prefs.sp.unregisterOnSharedPreferenceChangeListener(prefListener)
         clip.stop()
+        feedback.release()
         bg.shutdown()
         core.close()
         super.onDestroy()
@@ -175,6 +177,7 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
         applyLayoutSettings()
         root?.showKeys()
         updateAutoShift()
+        clip.checkCurrent()
         clip.scanScreenshots()
         refreshStrip()
     }
@@ -248,6 +251,7 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
         ic.endBatchEdit()
         lastSpaceAt = if (ch == " ") now else 0L
         spaceFromSuggestion = false
+        clip.dismissPending()
         if (!Character.isLetterOrDigit(codePoint) && ch != "'") learn()
     }
 
@@ -308,7 +312,8 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
             if (prefs.predictions) words = core.suggest(before, 3)
             if (prefs.emojiPredictions) emojis = EmojiFont.filter(core.suggestEmoji(before, 4)).take(2)
         }
-        r.strip.show(otp, hidden, words, emojis)
+        val chip = if (allowPredictions && prefs.clipboard && otp == null) clip.pendingClip() else null
+        r.strip.show(otp, hidden, words, emojis, chip)
     }
 
     private fun learn() {
@@ -350,12 +355,25 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
 
     override fun onEmoji(emoji: String, fromSuggestion: Boolean) {
         val ic = currentInputConnection ?: return
-        val before = textBefore(1)
-        val text = if (fromSuggestion && before.isNotEmpty() && !before.last().isWhitespace()) " $emoji" else emoji
-        ic.commitText(text, 1)
+        ic.beginBatchEdit()
+        if (fromSuggestion) {
+            // Replace the word the emoji was suggested for (typed or just finished).
+            val before = textBefore()
+            val trimmed = before.trimEnd()
+            val trailing = before.length - trimmed.length
+            val wordLen = partialWordLength(trimmed)
+            val total = wordLen + trailing
+            if (wordLen > 0 && total > 0) ic.deleteSurroundingText(total, 0)
+            ic.commitText(if (wordLen > 0 && trailing > 0) "$emoji " else emoji, 1)
+        } else {
+            ic.commitText(emoji, 1)
+        }
+        ic.endBatchEdit()
         core.recordEmoji(emoji)
         spaceFromSuggestion = false
         learnedSinceSave++
+        updateAutoShift()
+        root?.keys?.refresh()
         root?.refreshRecentEmojis()
         refreshStrip()
     }
@@ -368,6 +386,14 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
     override fun onEmojiSpace() {
         feedback.onKeyDown(KeyCore.KIND_SPACE)
         currentInputConnection?.commitText(" ", 1)
+    }
+
+    override fun onClipChip(text: String) {
+        currentInputConnection?.commitText(text, 1)
+        clip.dismissPending()
+        updateAutoShift()
+        root?.keys?.refresh()
+        refreshStrip()
     }
 
     override fun onOtp(code: String) {

@@ -24,6 +24,7 @@ interface KeyboardActions {
     fun onForgetSuggestion(word: String)
     fun onEmoji(emoji: String, fromSuggestion: Boolean)
     fun onOtp(code: String)
+    fun onClipChip(text: String)
     fun onEmojiBackspace()
     fun onEmojiSpace()
     fun onPasteClip(index: Int)
@@ -353,6 +354,7 @@ class SuggestionStrip(context: Context, private val root: KeyboardRoot) : Linear
     private var otpHidden = false
     private var words: List<String> = emptyList()
     private var emojis: List<String> = emptyList()
+    private var clipText: String? = null
     private var forceToolbar = false
     private var highlight = KeyboardRoot.PANEL_KEYS
 
@@ -373,9 +375,11 @@ class SuggestionStrip(context: Context, private val root: KeyboardRoot) : Linear
         rebuild()
     }
 
-    fun show(otp: OtpStore.Otp?, otpHidden: Boolean, words: List<String>, emojis: List<String>) {
+    fun show(otp: OtpStore.Otp?, otpHidden: Boolean, words: List<String>, emojis: List<String>, clip: String? = null) {
         val changedSuggestions = words != this.words || emojis != this.emojis
-        if (otp == this.otp && otpHidden == this.otpHidden && !changedSuggestions) return
+        if (otp == this.otp && otpHidden == this.otpHidden && !changedSuggestions && clip == this.clipText) return
+        if (clip != this.clipText && clip != null) forceToolbar = false
+        this.clipText = clip
         this.otp = otp
         this.otpHidden = otpHidden
         this.words = words
@@ -401,6 +405,30 @@ class SuggestionStrip(context: Context, private val root: KeyboardRoot) : Linear
             content.addView(chip("🔑 ${code.code}", accent = true, sub = code.source) { actions.onOtp(code.code) })
         } else if (otpHidden && highlight == KeyboardRoot.PANEL_KEYS && words.isEmpty()) {
             content.addView(chip("🔒 Code hidden by Android – tap for help", accent = false) { actions.onOpenSettings() })
+            return
+        }
+
+        val clip = clipText
+        if (clip != null && code == null && highlight == KeyboardRoot.PANEL_KEYS && words.isEmpty() && emojis.isEmpty() && !forceToolbar) {
+            // Newly copied text: tap to paste. The round button on the left opens the toolbar.
+            content.addView(IconButton(context, IconButton.GRID).apply {
+                setOnClickListener {
+                    forceToolbar = true
+                    rebuild()
+                }
+            }, LayoutParams((40 * dp).toInt(), (40 * dp).toInt()))
+            val m = (5 * dp).toInt()
+            content.addView(TextView(context).apply {
+                text = "📋  " + clip.trim().replace(Regex("\\s+"), " ")
+                setTextColor(Theme.text)
+                textSize = 14f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(m * 2, 0, m * 2, 0)
+                background = roundBg(Theme.toolButton, 16 * dp)
+                setOnClickListener { actions.onClipChip(clip) }
+            }, LayoutParams(0, (32 * dp).toInt(), 1f).apply { setMargins(m, 0, m, 0) })
             return
         }
 

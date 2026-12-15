@@ -94,7 +94,7 @@ const SYMBOLS: &[&[Key]] = &[
 ];
 
 const MORE_SYMBOLS: &[&[Key]] = &[
-    &[c('~'), c('`'), c('|'), c('•'), c('√'), c('π'), c('÷'), c('×'), c('¶'), c('∆')],
+    &[c('~'), c('`'), c('|'), c('•'), c('√'), c('π'), c('÷'), c('×'), c(';'), c('∆')],
     &[c('£'), c('€'), c('¥'), c('^'), c('°'), c('='), c('{'), c('}'), c('['), c(']')],
     &[ToSymbols, c('\\'), c('<'), c('>'), c('©'), c('®'), c('™'), c('✓'), Backspace],
     &[ToLetters, c(','), Space, c('.'), Enter],
@@ -431,6 +431,17 @@ mod tests {
         assert_eq!(kinds, vec![KIND_TO_SYMBOLS, KIND_CHAR, KIND_SPACE, KIND_CHAR, KIND_ENTER]);
         let total: i32 = (0..e.key_count(3)).map(|k| e.key_width(3, k)).sum();
         assert_eq!(total, 100);
+    }
+
+    #[test]
+    fn percent_and_semicolon_are_reachable() {
+        let mut e = Engine::new();
+        e.set_page(1);
+        let (r, k) = find_char(&e, '%');
+        assert_eq!(e.press(r, k, 0), '%' as i32);
+        e.set_page(2);
+        let (r, k) = find_char(&e, ';');
+        assert_eq!(e.press(r, k, 0), ';' as i32);
     }
 
     #[test]

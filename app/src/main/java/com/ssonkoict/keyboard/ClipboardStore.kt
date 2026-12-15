@@ -43,6 +43,42 @@ class ClipboardStore(
     private val scan = Runnable { scanScreenshots() }
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { onClipChanged() }
 
+    // Freshly copied text, offered as a chip in the suggestion bar of the next field you open.
+    @Volatile private var pending: String? = null
+    @Volatile private var pendingAt = 0L
+    private var lastHandled: String? = null
+
+    /** The newly copied text to offer right now, or null. Expires after 15 minutes. */
+    fun pendingClip(): String? {
+        val t = pending ?: return null
+        if (System.currentTimeMillis() - pendingAt > PENDING_MS) { pending = null; return null }
+        return t
+    }
+
+    /** Called once the chip was used or the person starts typing. */
+    fun dismissPending() {
+        lastHandled = pending ?: lastHandled
+        pending = null
+    }
+
+    private fun offer(text: String) {
+        if (text.isBlank() || text == lastHandled) return
+        if (text != pending) { pending = text; pendingAt = System.currentTimeMillis() }
+    }
+
+    /** Picks up something copied while we weren't looking; called when a field opens. */
+    fun checkCurrent() {
+        if (!prefs.clipboard) return
+        val clip = (try { cm.primaryClip } catch (e: SecurityException) { null }) ?: return
+        if (clip.itemCount == 0 || clip.description.label?.toString() == OWN_LABEL) return
+        val sensitive = Build.VERSION.SDK_INT >= 33 &&
+            clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        if (sensitive) return
+        val item = clip.getItemAt(0)
+        if (item.uri != null) return
+        (item.text ?: item.htmlText)?.toString()?.let { offer(it) }
+    }
+
     fun start() {
         if (dataFile.exists()) core.clipImport(dataFile.readText())
         removeOrphanFiles()
@@ -98,6 +134,8 @@ class ClipboardStore(
         val code = NativeCore.findOtp(text).ifEmpty { if (trimmed.matches(DIGITS_ONLY)) trimmed else "" }
         if (code.isNotEmpty() && prefs.otp) OtpStore.offer(code, "Copied")
         if (!prefs.clipboard || sensitive) return // passwords marked sensitive are never stored
+        lastHandled = null // a new copy always gets offered, even if it repeats an old one
+        offer(text)
         add(KeyCore.CLIP_TEXT, text)
     }
 
@@ -283,5 +321,6 @@ class ClipboardStore(
     companion object {
         const val OWN_LABEL = "keymagic"
         private val DIGITS_ONLY = Regex("\\d{4,8}")
+        private const val PENDING_MS = 15 * 60 * 1000L
     }
 }

@@ -1,13 +1,16 @@
 package com.ssonkoict.keyboard
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 
-/** Key-press vibration (adjustable strength) and typing sounds (adjustable volume). */
+/** Soft key-press tap (adjustable strength) and soft synthesised typing sound (adjustable volume). */
 class Feedback(context: Context, private val prefs: Prefs) {
 
     private val vibrator: Vibrator? =
@@ -26,12 +29,11 @@ class Feedback(context: Context, private val prefs: Prefs) {
     }
 
     /**
-     * One crisp, hard "knock" per key press. strength 1–100.
+     * One soft, rounded "tap" per key press. strength 1–100.
      *
-     * Uses the phone's tuned haptic click (the same effect system buttons use)
-     * instead of running the motor for a few milliseconds, which feels like a
-     * soft buzz. Any previous knock is cut off first so fast typing stays a
-     * series of separate knocks, never a blur.
+     * Prefers the phone's gentle TICK primitives over the hard CLICK, scaled by
+     * strength. Any previous tap is cut off first so fast typing stays a series
+     * of separate taps, never a blur.
      */
     fun vibrate(strength: Int) {
         val v = vibrator ?: return
@@ -39,43 +41,108 @@ class Feedback(context: Context, private val prefs: Prefs) {
         val s = strength.coerceIn(1, 100)
         v.cancel()
         when {
-            // Best: haptic primitive "click", scaled by strength (Android 11+, most Samsungs).
-            Build.VERSION.SDK_INT >= 30 && v.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK) -> {
-                val scale = (0.35f + 0.65f * s / 100f).coerceIn(0f, 1f)
+            Build.VERSION.SDK_INT >= 30 && v.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK) -> {
+                val scale = (0.2f + 0.6f * s / 100f).coerceIn(0f, 1f)
                 v.vibrate(
                     VibrationEffect.startComposition()
-                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, scale)
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, scale)
                         .compose(),
                 )
             }
-            // Android 10+: predefined click / heavy click.
-            Build.VERSION.SDK_INT >= 29 -> {
-                val id = if (s >= 50) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_CLICK
-                v.vibrate(VibrationEffect.createPredefined(id))
-            }
-            // Older phones: one short pulse, near full power.
+            Build.VERSION.SDK_INT >= 29 -> v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
             Build.VERSION.SDK_INT >= 26 -> {
-                val amp = if (v.hasAmplitudeControl()) (110 + s * 145 / 100).coerceIn(1, 255) else VibrationEffect.DEFAULT_AMPLITUDE
-                v.vibrate(VibrationEffect.createOneShot(KNOCK_MS, amp))
+                val amp = if (v.hasAmplitudeControl()) (40 + s * 110 / 100).coerceIn(1, 255) else VibrationEffect.DEFAULT_AMPLITUDE
+                v.vibrate(VibrationEffect.createOneShot(TAP_MS, amp))
             }
             else -> {
                 @Suppress("DEPRECATION")
-                v.vibrate(KNOCK_MS)
+                v.vibrate(TAP_MS)
             }
         }
     }
 
     private companion object {
-        const val KNOCK_MS = 18L
+        const val TAP_MS = 12L
+        const val RATE = 44100
+    }
+
+    // ---- Soft typing sound -------------------------------------------------
+    // Instead of the phone's sharp system click we synthesise a short, rounded
+    // "thock": a low sine with a smooth attack and fast fade, plus a whisper of
+    // low-passed noise. Volume still follows the slider; the tone itself is soft.
+
+    private val tracks = HashMap<Int, AudioTrack>()
+
+    private fun synth(freq: Double, ms: Int): ShortArray {
+        val n = RATE * ms / 1000
+        val out = ShortArray(n)
+        var lp = 0.0
+        val rnd = java.util.Random(7)
+        for (i in 0 until n) {
+            val t = i.toDouble() / RATE
+            val attack = (i / (RATE * 0.004)).coerceAtMost(1.0)          // 4 ms fade-in: no click
+            val decay = Math.exp(-t * 95.0)                               // quick, round fade-out
+            val tone = Math.sin(2 * Math.PI * freq * t) + 0.35 * Math.sin(2 * Math.PI * freq * 2.0 * t) * Math.exp(-t * 160.0)
+            lp += 0.08 * (rnd.nextGaussian() - lp)                        // heavily low-passed noise
+            val v = (tone * 0.8 + lp * 0.5) * attack * decay * 0.55
+            out[i] = (v * Short.MAX_VALUE).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        return out
+    }
+
+    private fun trackFor(kind: Int): AudioTrack? {
+        tracks[kind]?.let { return it }
+        return try {
+            val (freq, ms) = when (kind) {
+                KeyCore.KIND_BACKSPACE -> 170.0 to 55
+                KeyCore.KIND_SPACE -> 150.0 to 65
+                KeyCore.KIND_ENTER -> 190.0 to 65
+                else -> 230.0 to 45
+            }
+            val pcm = synth(freq, ms)
+            val t = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(pcm.size * 2)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            t.write(pcm, 0, pcm.size)
+            tracks[kind] = t
+            t
+        } catch (e: Exception) {
+            null
+        }
     }
 
     fun click(kind: Int, volume: Int) {
-        val fx = when (kind) {
-            KeyCore.KIND_BACKSPACE -> AudioManager.FX_KEYPRESS_DELETE
-            KeyCore.KIND_SPACE -> AudioManager.FX_KEYPRESS_SPACEBAR
-            KeyCore.KIND_ENTER -> AudioManager.FX_KEYPRESS_RETURN
-            else -> AudioManager.FX_KEYPRESS_STANDARD
+        val t = trackFor(kind)
+        if (t == null) { // fallback: system click
+            audio.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, volume.coerceIn(0, 100) / 100f)
+            return
         }
-        audio.playSoundEffect(fx, volume.coerceIn(0, 100) / 100f)
+        try {
+            t.stop()
+            t.setPlaybackHeadPosition(0)
+            t.setVolume((volume.coerceIn(0, 100) / 100f).coerceIn(0f, 1f))
+            t.play()
+        } catch (e: Exception) {
+            // ignore: a missed tap sound is harmless
+        }
+    }
+
+    fun release() {
+        tracks.values.forEach { try { it.release() } catch (e: Exception) { } }
+        tracks.clear()
     }
 }
