@@ -41,7 +41,14 @@ jobs:
       - name: Build debug APK
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.1.12297006
-        run: ./gradlew assembleDebug --no-daemon
+        run: |
+          set +e
+          ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ $code -ne 0 ]; then
+            grep -E "^e: |error:|What went wrong|Execution failed|FAILURE" -A2 build.log | head -40 | while IFS= read -r l; do echo "::error::${l}"; done
+          fi
+          exit $code
 
       - uses: actions/upload-artifact@v4
         with:
