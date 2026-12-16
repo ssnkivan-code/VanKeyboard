@@ -39,9 +39,8 @@ jobs:
         run: cargo install cargo-ndk --locked
 
       - name: Build debug APK
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.1.12297006
         run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
           set +e
           ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee build.log
           code=${PIPESTATUS[0]}
