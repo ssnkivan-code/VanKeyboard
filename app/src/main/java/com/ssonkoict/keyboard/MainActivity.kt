@@ -107,6 +107,11 @@ class MainActivity : Activity() {
         buildSetup() // re-check each step when coming back from Android settings
     }
 
+    override fun onDestroy() {
+        feedback.release() // key-sound previews from the volume slider
+        super.onDestroy()
+    }
+
     @Deprecated("Activity result API needs androidx.activity; plain Activity is fine here.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)

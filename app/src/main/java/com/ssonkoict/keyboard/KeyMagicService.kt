@@ -32,6 +32,8 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
     private var learnedSinceSave = 0
     private var allowPredictions = true
     private var allowLearning = true
+    /** Password field: never offer the copied-text chip here. */
+    private var passwordField = false
     private var spaceFromSuggestion = false
     private var lastSpaceAt = 0L
 
@@ -170,6 +172,7 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
             InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME ->
                 core.setPage(KeyCore.PAGE_SYMBOLS)
         }
+        passwordField = password
         allowPredictions = cls == InputType.TYPE_CLASS_TEXT && !password && !emailOrUrl
         allowLearning = allowPredictions && (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0
         spaceFromSuggestion = false
@@ -227,6 +230,8 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
                 else -> typeChar(ic, result)
             }
             if (result != KeyCore.ACT_NONE) updateAutoShift()
+            // Typing, deleting or Enter means the copied-text chip wasn't wanted.
+            if (result != KeyCore.ACT_NONE && result != KeyCore.ACT_EMOJI) clip.dismissPending()
         }
         root?.keys?.refresh()
         refreshStrip()
@@ -312,7 +317,8 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
             if (prefs.predictions) words = core.suggest(before, 3)
             if (prefs.emojiPredictions) emojis = EmojiFont.filter(core.suggestEmoji(before, 4)).take(2)
         }
-        val chip = if (allowPredictions && prefs.clipboard && otp == null) clip.pendingClip() else null
+        // Also in email / URL fields (pasting a copied address or link is common), never in passwords.
+        val chip = if (!passwordField && prefs.clipboard && otp == null && currentInputConnection != null) clip.pendingClip() else null
         r.strip.show(otp, hidden, words, emojis, chip)
     }
 
@@ -340,6 +346,7 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
         if (len > 0) ic.deleteSurroundingText(len, 0)
         ic.commitText("$word ", 1)
         ic.endBatchEdit()
+        clip.dismissPending()
         spaceFromSuggestion = true
         learn()
         updateAutoShift()
@@ -369,6 +376,7 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
             ic.commitText(emoji, 1)
         }
         ic.endBatchEdit()
+        clip.dismissPending()
         core.recordEmoji(emoji)
         spaceFromSuggestion = false
         learnedSinceSave++
@@ -381,11 +389,13 @@ class KeyMagicService : InputMethodService(), KeyboardActions {
     override fun onEmojiBackspace() {
         feedback.onKeyDown(KeyCore.KIND_BACKSPACE)
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+        clip.dismissPending()
     }
 
     override fun onEmojiSpace() {
         feedback.onKeyDown(KeyCore.KIND_SPACE)
         currentInputConnection?.commitText(" ", 1)
+        clip.dismissPending()
     }
 
     override fun onClipChip(text: String) {
